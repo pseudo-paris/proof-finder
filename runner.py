@@ -461,7 +461,7 @@ done
         return {"started": True, "already_running": False, "setup": get_setup_state()}
 
     def probe_environment(self, *, include_paths: bool = False) -> dict[str, Any]:
-        """Inspect runner health: Lean, Lake, comparator, bwrap, nanoda, rg, Mathlib template."""
+        """Inspect runner health: Lean, Lake, sandbox, nanoda, rg, Mathlib template."""
         setup = get_setup_state()
         if self.mode == "wsl" and not shutil.which("wsl.exe"):
             return {
@@ -485,11 +485,30 @@ if [ -n "$bwrap_p" ]; then
     bwrap_err="$(printf '%s' "$bwrap_out" | tr '\r\n' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | head -c 240)"
   fi
 fi
+sandbox_exec_p=""
+sandbox_exec_ok="0"
+sandbox_exec_err=""
+if [ "$(uname -s)" = "Darwin" ]; then
+  sandbox_exec_p="$(command -v sandbox-exec 2>/dev/null || true)"
+  if [ -n "$sandbox_exec_p" ]; then
+    sandbox_tmp="$(mktemp -d)"
+    sandbox_tmp_sbpl="$(printf '%s' "$sandbox_tmp" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    sandbox_profile="(version 1) (deny default) (allow process*) (allow file-read*) (allow file-write* (subpath \"$sandbox_tmp_sbpl\")) (deny network*)"
+    if sandbox-exec -p "$sandbox_profile" /bin/sh -c ': > "$1/probe"' _ "$sandbox_tmp" >/dev/null 2>&1; then
+      sandbox_exec_ok="1"
+    else
+      sandbox_exec_err="sandbox-exec probe failed"
+    fi
+    rm -rf "$sandbox_tmp"
+  else
+    sandbox_exec_err="sandbox-exec not found"
+  fi
+fi
 rg_p="$(command -v rg 2>/dev/null || true)"
 tc="$(lean --print-prefix 2>/dev/null || true)"
 nanoda_ok="0"
 [ -n "$tc" ] && [ -x "$tc/bin/nanoda_bin" ] && nanoda_ok="1"
-printf 'lean=%s\nlake=%s\nbwrap=%s\nbwrap_ok=%s\nbwrap_err=%s\nrg=%s\nnanoda=%s\nhome=%s\n' "$lean_v" "$lake_v" "$bwrap_p" "$bwrap_ok" "$bwrap_err" "$rg_p" "$nanoda_ok" "$HOME"
+printf 'lean=%s\nlake=%s\nbwrap=%s\nbwrap_ok=%s\nbwrap_err=%s\nsandbox_exec=%s\nsandbox_exec_ok=%s\nsandbox_exec_err=%s\nrg=%s\nnanoda=%s\nhome=%s\n' "$lean_v" "$lake_v" "$bwrap_p" "$bwrap_ok" "$bwrap_err" "$sandbox_exec_p" "$sandbox_exec_ok" "$sandbox_exec_err" "$rg_p" "$nanoda_ok" "$HOME"
 """
         try:
             rc, out, err = self.run_bash(script, timeout=30)
@@ -535,6 +554,7 @@ printf 'lean=%s\nlake=%s\nbwrap=%s\nbwrap_ok=%s\nbwrap_err=%s\nrg=%s\nnanoda=%s\
 
         bwrap_usable = (info.get("bwrap_ok") == "1") if "bwrap_ok" in info else bool(info.get("bwrap"))
         bwrap_error = "" if bwrap_usable else info.get("bwrap_err", "")
+        sandbox_exec_usable = info.get("sandbox_exec_ok") == "1"
 
         payload: dict[str, Any] = {
             "ready": ready,
@@ -546,6 +566,8 @@ printf 'lean=%s\nlake=%s\nbwrap=%s\nbwrap_ok=%s\nbwrap_err=%s\nrg=%s\nnanoda=%s\
             "lake_version": info.get("lake", ""),
             "bwrap": bwrap_usable,
             "bwrap_error": bwrap_error,
+            "sandbox_exec": sandbox_exec_usable,
+            "sandbox_exec_error": "" if sandbox_exec_usable else info.get("sandbox_exec_err", ""),
             "nanoda": nanoda_ok,
             "ripgrep": bool(info.get("rg")),
             "setup": setup,
@@ -563,7 +585,7 @@ printf 'lean=%s\nlake=%s\nbwrap=%s\nbwrap_ok=%s\nbwrap_err=%s\nrg=%s\nnanoda=%s\
         timeout: float = 30.0,
         max_output_chars: int = 16384,
     ) -> dict[str, Any]:
-        """Run a pure-Python math experiment inside a read-only, networkless bwrap sandbox."""
+        """Run a pure-Python math experiment in a read-only, networkless sandbox when available."""
         t0 = time.monotonic()
         clamped_timeout = max(1.0, min(float(timeout or 30.0), 120.0))
         ws_root = self.config.workspaces_root.rstrip("/")
@@ -615,6 +637,20 @@ if [ "$use_bwrap" -eq 1 ]; then
     --setenv PYTHONDONTWRITEBYTECODE 1 \
     -- "$py" -
 else
+  if [ "$(uname -s)" = "Darwin" ] && command -v sandbox-exec >/dev/null 2>&1; then
+    tmpd="$(mktemp -d)"
+    trap 'rm -rf "$tmpd"' EXIT
+    tmpd_sbpl="$(printf '%s' "$tmpd" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    profile="(version 1) (deny default) (allow process*) (allow file-read*) (allow file-write* (subpath \"$tmpd_sbpl\")) (deny network*)"
+    if sandbox-exec -p "$profile" /bin/sh -c ': > "$1/probe"' _ "$tmpd" </dev/null >/dev/null 2>&1; then
+      printf '__PF_SANDBOX=sandbox-exec\n' >&2
+      cd "$tmpd"
+      HOME="$tmpd" TMPDIR="$tmpd" PYTHONDONTWRITEBYTECODE=1 sandbox-exec -p "$profile" "$py" -
+      exit $?
+    fi
+    rm -rf "$tmpd"
+    trap - EXIT
+  fi
   printf '__PF_SANDBOX=subprocess\n' >&2
   tmpd="$(mktemp -d)"
   trap 'rm -rf "$tmpd"' EXIT

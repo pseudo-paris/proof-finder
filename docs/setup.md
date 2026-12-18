@@ -48,6 +48,8 @@ security_opt:
 
 You can verify `bwrap` inside the runner with `proof_status(include_environment=true)` — `bwrap`
 reports `true` only when namespace creation succeeds (otherwise `bwrap_error` shows the failure).
+On macOS, the same status response reports `sandbox_exec` and `sandbox_exec_error` for the
+`math_python` sandbox.
 
 ## 2. Optional `math_python` scientific environment
 

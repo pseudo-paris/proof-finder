@@ -14,6 +14,13 @@ def _write_fake_bwrap(bin_dir, body: str) -> None:
     p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def _write_executable(bin_dir, name: str, body: str) -> None:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    p = bin_dir / name
+    p.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+    p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
 def test_math_python_ignores_host_pythonpath(tmp_path, monkeypatch, pf_pkg):
     """The sandbox must run with a clean import environment.
 
@@ -104,3 +111,57 @@ def test_math_python_falls_back_when_bwrap_cannot_create_namespace(tmp_path, mon
     assert result["sandbox"] == "subprocess"
     assert "answer=42" in result["stdout"]
     assert "No permissions" not in result["stderr"]
+
+
+def test_math_python_uses_sandbox_exec_on_macos(tmp_path, monkeypatch, pf_pkg):
+    runner_mod = importlib.import_module(f"{pf_pkg}.runner")
+    fake_bin = tmp_path / "bin"
+    _write_fake_bwrap(fake_bin, "exit 1")
+    _write_executable(fake_bin, "uname", "echo Darwin")
+    _write_executable(fake_bin, "sandbox-exec", 'shift 2\nexec "$@"')
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    runner = runner_mod.LeanRunner(
+        runner_mod.RunnerConfig(mode="local", workspaces_root=str(tmp_path / "ws"))
+    )
+    result = runner.run_math_python("print('answer=' + str(6 * 7))\n", timeout=30)
+
+    assert result["ok"] is True, result
+    assert result["sandbox"] == "sandbox-exec"
+    assert "answer=42" in result["stdout"]
+
+
+def test_probe_environment_reports_sandbox_exec_on_macos(tmp_path, monkeypatch, pf_pkg):
+    runner_mod = importlib.import_module(f"{pf_pkg}.runner")
+    fake_bin = tmp_path / "bin"
+    _write_fake_bwrap(fake_bin, "exit 1")
+    _write_executable(fake_bin, "uname", "echo Darwin")
+    _write_executable(fake_bin, "sandbox-exec", 'shift 2\nexec "$@"')
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    runner = runner_mod.LeanRunner(
+        runner_mod.RunnerConfig(mode="local", workspaces_root=str(tmp_path / "ws"))
+    )
+    env = runner.probe_environment()
+
+    assert env["sandbox_exec"] is True
+    assert env["sandbox_exec_error"] == ""
+
+
+def test_math_python_falls_back_when_sandbox_exec_fails(tmp_path, monkeypatch, pf_pkg):
+    runner_mod = importlib.import_module(f"{pf_pkg}.runner")
+    fake_bin = tmp_path / "bin"
+    _write_fake_bwrap(fake_bin, "exit 1")
+    _write_executable(fake_bin, "uname", "echo Darwin")
+    _write_executable(fake_bin, "sandbox-exec", "echo 'sandbox unavailable' >&2\nexit 1")
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    runner = runner_mod.LeanRunner(
+        runner_mod.RunnerConfig(mode="local", workspaces_root=str(tmp_path / "ws"))
+    )
+    result = runner.run_math_python("print('answer=' + str(6 * 7))\n", timeout=30)
+
+    assert result["ok"] is True, result
+    assert result["sandbox"] == "subprocess"
+    assert "answer=42" in result["stdout"]
+    assert "sandbox unavailable" not in result["stderr"]

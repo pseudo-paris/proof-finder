@@ -14,14 +14,14 @@ Lean 4 proofs, six-kernel verification receipts, and companion papers produced w
 | Platform | Execution mode | Notes |
 | --- | --- | --- |
 | Linux | `local` | Native Lean 4, `bwrap` sandboxing, and `lake comparator` |
-| macOS | `local` | Native Lean 4; `math_python` falls back to isolated temp subprocess when `bwrap` is absent |
+| macOS | `local` | Native Lean 4; `math_python` uses the built-in `sandbox-exec` when available |
 | Windows | `wsl` | Bridges Lean 4, `lake`, `bwrap`, and `math_python` through WSL (`wsl_distro`, default `Ubuntu`) |
 
 ## Requirements
 
 - [Hermes Agent](https://hermes-agent.nousresearch.com/docs) with Desktop / Gateway enabled
 - [`elan`](https://github.com/leanprover/elan) (Lean 4 + `lake`) and `ripgrep` (`rg`) in the runner environment
-- `bubblewrap` (`bwrap`) for networkless `math_python` sandboxing and `lake comparator` verification (Linux / WSL)
+- `bubblewrap` (`bwrap`) for networkless `math_python` sandboxing and `lake comparator` verification (Linux / WSL); macOS uses its built-in `sandbox-exec` for `math_python`
 - Optional: `python3` with `sympy`, `numpy`, `mpmath`, `z3-solver` for `math_python`, and `tectonic` + `poppler-utils` (`pdfinfo`, `pdftoppm`) for Phase C paper compilation
 
 ## Quickstart
